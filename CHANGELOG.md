@@ -6,6 +6,31 @@ All notable changes to the CryptoPrism-DB project will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.10.0] - 2026-12-06 UTC
+
+### Fixed
+- **OHLCV partial days stayed partial (`gcp_108k_1kcoins.R`)**: the write skipped every (slug, timestamp) already present in ANY of `108_1K_coins_ohlcv`, dbcp `1K_coins_ohlcv` and cp_backtest `1K_coins_ohlcv`, then appended the rest. A run that wrote a day before CMC had published every coin froze that day: later runs saw it as present and the missing coins never arrived. A key present in one table was also never written to the others.
+
+### Changed
+- Daily runs fetch the last `OHLCV_REFRESH_DAYS` days (default 3, was 1) and REPLACE every fetched (slug, UTC day) in each table: delete-then-insert in one transaction per database, under `pg_advisory_xact_lock` so overlapping runs queue. Rows for coins or days the fetch did not return are never deleted. Same-day duplicates (an intraday row plus the close row) for fetched coins collapse to one row. A manual `start_date` backfill replaces its whole window the same way.
+- New helper `data_ingestion/ohlcv_refresh.R` (base R + DBI) holds this logic.
+- Fetched rows with NA, zero or negative open/high/low/close are dropped before the replace (count logged), so a bad re-fetch never overwrites a good stored row; that coin-day keeps its old row.
+- Overlap safety: `OHLCV.yml` has `concurrency: ohlcv` (cancel-in-progress false), and the transaction sets `lock_timeout = 5min` before the advisory lock so a stuck run fails loudly.
+
+### Added
+- `quality_assurance/ohlcv_partial_days.py`: read-only report of days whose coin count is below 95% of the neighbouring days' median (default last 120 days). Exits 1 when any are found.
+- Tests: `tests/test_ohlcv_partial_days.py` (offline, synthetic) and `tests/r/test_ohlcv_refresh.R` (pure functions, plus replace semantics against a throwaway Postgres). `.github/workflows/R-TESTS.yml` runs the R tests on pull requests with a postgres:16 service container; no secrets.
+
+### Rationale
+**Why:** signals guard only the latest day, so a frozen partial day silently skews every indicator window that covers it. Replace-not-skip lets the next complete run heal it, and the write stays idempotent and retry-safe with or without a unique key. No key is added: the tables are known to hold same-day duplicates, so adding one could fail.
+
+### Impact Analysis
+- Each daily run rewrites about 3-4 days x ~2000 coins per table instead of appending about 1 day. Small for RDS.
+- Values for the last 3 days now follow CMC's latest numbers (CMC can revise recent candles).
+- DMV/FE tables are not recomputed for healed past days; that needs a separate backfill.
+- To heal old partial days: run `ohlcv_partial_days.py`, then dispatch OHLCV with `start_date` = the earliest partial day. Only coins in today's listings are refetched.
+- Risk: Medium. No schema change.
+
 ## [4.9.3] - 2026-11-06 UTC
 
 ### Fixed
