@@ -56,6 +56,25 @@ ohlcv_prepare_rows <- function(df) {
   df
 }
 
+OHLCV_PRICE_COLUMNS <- c("open", "high", "low", "close")
+
+# Drop rows whose open/high/low/close is NA, zero or negative. A bad re-fetch must
+# never overwrite a good stored row: the coin-day is left out of the stage, so the
+# DELETE does not touch it and its old row stays.
+ohlcv_drop_bad_prices <- function(df, log = message) {
+  missing <- setdiff(OHLCV_PRICE_COLUMNS, colnames(df))
+  if (length(missing) > 0) stop(paste("OHLCV data is missing columns:", paste(missing, collapse = ", ")))
+  df <- as.data.frame(df)
+  good <- rep(TRUE, nrow(df))
+  for (col in OHLCV_PRICE_COLUMNS) {
+    v <- suppressWarnings(as.numeric(df[[col]]))
+    good <- good & !is.na(v) & is.finite(v) & v > 0
+  }
+  dropped <- sum(!good)
+  if (dropped > 0) log(sprintf("Dropped %d fetched rows with NA, zero or negative open/high/low/close", dropped))
+  df[good, , drop = FALSE]
+}
+
 ohlcv_quote_ident <- function(x) paste0('"', gsub('"', '""', x, fixed = TRUE), '"')
 
 # Delete every row of `table` whose (slug, UTC day) appears in `stage`. Coins and
@@ -81,7 +100,7 @@ ohlcv_insert_sql <- function(table, stage) {
 # connection, so a retry starts from the same state. Running it twice with the same
 # rows leaves the same data (idempotent). Works with or without a unique key.
 ohlcv_replace_rows <- function(con, tables, rows, stage = "ohlcv_refresh_stage", log = message) {
-  rows <- ohlcv_prepare_rows(rows)
+  rows <- ohlcv_prepare_rows(ohlcv_drop_bad_prices(rows, log = log))
   if (nrow(rows) == 0) {
     log("No OHLCV rows to write")
     return(invisible(list()))
@@ -96,6 +115,8 @@ ohlcv_replace_rows <- function(con, tables, rows, stage = "ohlcv_refresh_stage",
   counts <- list()
   DBI::dbWithTransaction(con, {
     DBI::dbExecute(con, "SET LOCAL TIME ZONE 'UTC'")
+    # Fail loudly if another run holds the lock too long, instead of hanging.
+    DBI::dbExecute(con, "SET LOCAL lock_timeout = '5min'")
     DBI::dbExecute(con, OHLCV_LOCK_SQL)
     for (tbl in tables) {
       deleted <- DBI::dbExecute(con, ohlcv_delete_sql(tbl, stage), params = bounds)

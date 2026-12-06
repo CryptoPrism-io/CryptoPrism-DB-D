@@ -14,6 +14,11 @@ on:
         default: ''
 
 
+# Never run two OHLCV writes at once; a second run waits for the first.
+concurrency:
+  group: ohlcv
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest

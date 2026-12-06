@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Daily runs fetch the last `OHLCV_REFRESH_DAYS` days (default 3, was 1) and REPLACE every fetched (slug, UTC day) in each table: delete-then-insert in one transaction per database, under `pg_advisory_xact_lock` so overlapping runs queue. Rows for coins or days the fetch did not return are never deleted. Same-day duplicates (an intraday row plus the close row) for fetched coins collapse to one row. A manual `start_date` backfill replaces its whole window the same way.
 - New helper `data_ingestion/ohlcv_refresh.R` (base R + DBI) holds this logic.
+- Fetched rows with NA, zero or negative open/high/low/close are dropped before the replace (count logged), so a bad re-fetch never overwrites a good stored row; that coin-day keeps its old row.
+- Overlap safety: `OHLCV.yml` has `concurrency: ohlcv` (cancel-in-progress false), and the transaction sets `lock_timeout = 5min` before the advisory lock so a stuck run fails loudly.
 
 ### Added
 - `quality_assurance/ohlcv_partial_days.py`: read-only report of days whose coin count is below 95% of the neighbouring days' median (default last 120 days). Exits 1 when any are found.

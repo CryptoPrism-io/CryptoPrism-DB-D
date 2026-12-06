@@ -63,6 +63,22 @@ as_text <- ohlcv("a", "2026-12-04")
 as_text$timestamp <- "2026-12-04 23:59:59"
 check("text timestamps become POSIXct", inherits(ohlcv_prepare_rows(as_text)$timestamp, "POSIXct"))
 
+bad <- rbind(ohlcv("a", "2026-12-04", close = 1), ohlcv("b", "2026-12-04", close = 1),
+             ohlcv("c", "2026-12-04", close = 1), ohlcv("d", "2026-12-04", close = 1),
+             ohlcv("e", "2026-12-04", close = 1))
+bad$close[2] <- NA
+bad$open[3] <- 0
+bad$low[4] <- -1
+logged <- character()
+kept <- ohlcv_drop_bad_prices(bad, log = function(m) logged <<- c(logged, m))
+check("bad prices: NA, zero and negative rows dropped", identical(kept$slug, c("a", "e")))
+check("bad prices: dropped count is logged", length(logged) == 1L && grepl("Dropped 3 ", logged))
+check("bad prices: clean data logs nothing",
+      { logged <- character(); ohlcv_drop_bad_prices(kept, log = function(m) logged <<- c(logged, m)); length(logged) == 0L })
+same_day <- rbind(ohlcv("a", "2026-12-04", close = 2, time = "12:00:00"), ohlcv("a", "2026-12-04", close = NA))
+check("bad latest row does not hide a good earlier row of the same day",
+      ohlcv_prepare_rows(ohlcv_drop_bad_prices(same_day, log = function(m) NULL))$close == 2)
+
 del <- ohlcv_delete_sql("1K_coins_ohlcv", "stage")
 check("delete is scoped to staged slug-days",
       grepl('t.slug = s.slug AND (t."timestamp")::date = s.day', del, fixed = TRUE))
@@ -157,6 +173,30 @@ if (!nzchar(pg_host)) {
                                          log = quiet), silent = TRUE), "try-error")
   check("existing key in a PK table is replaced, not a duplicate-key error",
         ok && coins_on("108_1K_coins_ohlcv", "2026-12-05")$close == 5)
+
+  # A bad re-fetch must not overwrite a good stored row; good rows still replace.
+  reset()
+  seed("1K_coins_ohlcv", rbind(ohlcv("a", "2026-12-05", close = 1), ohlcv("b", "2026-12-05", close = 1)))
+  refetch <- rbind(ohlcv("a", "2026-12-05", close = 6), ohlcv("b", "2026-12-05", close = 6))
+  refetch$close[2] <- 0
+  ohlcv_replace_rows(con, "1K_coins_ohlcv", refetch, log = quiet)
+  d5 <- coins_on("1K_coins_ohlcv", "2026-12-05")
+  check("bad re-fetch row leaves the stored row untouched", d5$close[d5$slug == "b"] == 1 && d5$n[d5$slug == "b"] == 1L)
+  check("good rows in the same fetch are still replaced", d5$close[d5$slug == "a"] == 6)
+  allbad <- refetch; allbad$open <- NA
+  ohlcv_replace_rows(con, "1K_coins_ohlcv", allbad, log = quiet)
+  check("an all-bad fetch writes nothing", identical(coins_on("1K_coins_ohlcv", "2026-12-05")$close, c(6, 1)))
+
+  # lock_timeout is set inside the transaction.
+  lt <- NULL
+  DBI::dbWithTransaction(con, {
+    DBI::dbExecute(con, "SET LOCAL lock_timeout = '5min'")
+    lt <- DBI::dbGetQuery(con, "SHOW lock_timeout")[[1]]
+  })
+  check("lock_timeout SQL is valid", identical(lt, "5min"))
+  check("replace sets lock_timeout before the lock",
+        { src <- paste(deparse(ohlcv_replace_rows), collapse = "\n")
+          regexpr("lock_timeout", src) > 0 && regexpr("lock_timeout", src) < regexpr("OHLCV_LOCK_SQL", src) })
 
   check("empty fetch writes nothing", length(ohlcv_replace_rows(con, tables, fetched[0, ], log = quiet)) == 0L)
 
