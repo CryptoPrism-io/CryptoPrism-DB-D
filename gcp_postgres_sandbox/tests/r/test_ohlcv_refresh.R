@@ -3,8 +3,9 @@
 #
 # Part 1 (pure functions) needs base R only.
 # Part 2 runs the replace against a THROWAWAY Postgres when OHLCV_TEST_PG_HOST is
-# set (CI starts a postgres service container for this). It refuses any host other
-# than localhost / 127.0.0.1, and reads only OHLCV_TEST_PG_* variables, never DB_*.
+# set (CI starts a postgres service container with trust auth, so no password).
+# It refuses any host other than localhost / 127.0.0.1, and reads only
+# OHLCV_TEST_PG_* variables, never DB_*.
 #
 # Run from the repo root:  Rscript gcp_postgres_sandbox/tests/r/test_ohlcv_refresh.R
 
@@ -84,7 +85,7 @@ if (!nzchar(pg_host)) {
     port = as.integer(Sys.getenv("OHLCV_TEST_PG_PORT", "5432")),
     dbname = Sys.getenv("OHLCV_TEST_PG_DB", "ohlcv_test"),
     user = Sys.getenv("OHLCV_TEST_PG_USER", "postgres"),
-    password = Sys.getenv("OHLCV_TEST_PG_PASSWORD", "postgres")
+    password = Sys.getenv("OHLCV_TEST_PG_PASSWORD")
   )
 
   ddl <- function(name, pk) paste0(
