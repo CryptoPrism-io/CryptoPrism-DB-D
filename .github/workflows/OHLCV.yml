@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       start_date:
-        description: 'One-time backfill start date (YYYY-MM-DD). Leave empty for normal daily run (yesterday).'
+        description: 'One-time backfill start date (YYYY-MM-DD). Leave empty for the normal daily run (last 3 days, replaced).'
         required: false
         default: ''
 

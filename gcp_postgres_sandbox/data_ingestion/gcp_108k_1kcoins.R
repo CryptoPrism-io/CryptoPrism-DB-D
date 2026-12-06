@@ -4,6 +4,15 @@ library(DBI)
 library(RPostgres)
 library(dotenv)
 
+# Replace-not-skip OHLCV writes (ohlcv_replace_rows and friends) live next to this file.
+script_file_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+ingestion_dir <- if (length(script_file_arg) > 0) {
+  dirname(normalizePath(sub("^--file=", "", script_file_arg[1])))
+} else {
+  file.path(getwd(), "gcp_postgres_sandbox", "data_ingestion")
+}
+source(file.path(ingestion_dir, "ohlcv_refresh.R"))
+
 # Load environment variables from .env file (only for local development)
 if (!Sys.getenv("GITHUB_ACTIONS") == "true") {
   # Find the project root by going up from the script's directory
@@ -111,14 +120,15 @@ if (length(missing_cols) > 0) {
 print("Fetching historical OHLCV data...")
 
 # OHLCV_START_DATE lets us run a one-time historical backfill (e.g. fill a gap
-# after migration) without code changes. Defaults to yesterday for daily runs.
+# after migration) without code changes. Daily runs start OHLCV_REFRESH_DAYS
+# (default 3) days back, and every fetched (slug, day) is replaced below, so a day
+# written partially by one run is completed by the next runs.
 # NOTE: the workflow ALWAYS sets this env var -- to "" on workflow_run/scheduled
 # triggers, since there is no dispatch input. Sys.getenv()'s default only kicks
 # in when a var is UNSET, not when it is set to "", so we must handle the empty
 # string explicitly. Otherwise as.Date("") -> NA and crypto2's convert_date()
 # fails with "missing value where TRUE/FALSE needed".
-ohlcv_start_env <- Sys.getenv("OHLCV_START_DATE")
-ohlcv_start_date <- if (nzchar(ohlcv_start_env)) as.Date(ohlcv_start_env) else Sys.Date() - 1
+ohlcv_start_date <- ohlcv_fetch_start(Sys.Date(), Sys.getenv("OHLCV_START_DATE"), ohlcv_refresh_days())
 print(paste("Using OHLCV start_date =", ohlcv_start_date))
 
 all_coins <- crypto_history(
@@ -166,81 +176,15 @@ con_bt <- connect_db(CONFIG$db_name_bt)
 dbWriteTable(con, "crypto_global_latest", crypto_global_quote, overwrite = TRUE, row.names = FALSE)
 print("✓ Written crypto_global_latest")
 
-# Remove duplicates from fetched data using timestamp-based approach
-print("Checking for existing data to prevent duplicates...")
-
-# Get unique timestamps from fetched data
-unique_timestamps <- unique(all_coins$timestamp)
-print(paste("Fetched data contains", length(unique_timestamps), "unique timestamps"))
-
-# Format timestamps for SQL IN clause
-timestamp_list <- paste0("'", unique_timestamps, "'", collapse = ",")
-
-# Query all tables for existing records with these timestamps
-existing_records <- data.frame()
-
-tryCatch({
-  # Check main db - 108_1K_coins_ohlcv table
-  existing_108k <- dbGetQuery(con, paste0("SELECT slug, timestamp FROM \"108_1K_coins_ohlcv\" WHERE timestamp IN (", timestamp_list, ")"))
-  if (nrow(existing_108k) > 0) {
-    existing_108k$source <- "108_1K_coins_ohlcv"
-    existing_records <- rbind(existing_records, existing_108k)
-  }
-
-  # Check main db - 1K_coins_ohlcv table
-  existing_1k_main <- dbGetQuery(con, paste0("SELECT slug, timestamp FROM \"1K_coins_ohlcv\" WHERE timestamp IN (", timestamp_list, ")"))
-  if (nrow(existing_1k_main) > 0) {
-    existing_1k_main$source <- "1K_coins_ohlcv_main"
-    existing_records <- rbind(existing_records, existing_1k_main)
-  }
-
-  # Check backtest db - 1K_coins_ohlcv table
-  existing_1k_bt <- dbGetQuery(con_bt, paste0("SELECT slug, timestamp FROM \"1K_coins_ohlcv\" WHERE timestamp IN (", timestamp_list, ")"))
-  if (nrow(existing_1k_bt) > 0) {
-    existing_1k_bt$source <- "1K_coins_ohlcv_backtest"
-    existing_records <- rbind(existing_records, existing_1k_bt)
-  }
-
-  print(paste("Found", nrow(existing_records), "existing records across all tables"))
-
-}, error = function(e) {
-  print(paste("Warning: Error checking existing data:", e$message))
-  print("Proceeding with all data (may cause duplicates)")
-})
-
-# Remove duplicates from all_coins
-if (nrow(existing_records) > 0) {
-  # Create composite keys for comparison
-  existing_records$key <- paste(existing_records$slug, existing_records$timestamp, sep = "_")
-  all_coins$key <- paste(all_coins$slug, all_coins$timestamp, sep = "_")
-
-  # Filter out existing records
-  clean_coins <- all_coins[!all_coins$key %in% existing_records$key, ]
-  clean_coins$key <- NULL  # Remove temporary key column
-
-  print(paste("Removed", nrow(all_coins) - nrow(clean_coins), "duplicate records"))
-  print(paste("Will insert", nrow(clean_coins), "new records to all tables"))
-} else {
-  clean_coins <- all_coins
-  print("No existing records found, will insert all fetched data")
-}
-
-# Insert clean data to all OHLCV tables using simple append
-if (nrow(clean_coins) > 0) {
-  # Insert to 108_1K_coins_ohlcv (main db)
-  dbWriteTable(con, "108_1K_coins_ohlcv", clean_coins, append = TRUE, row.names = FALSE)
-  print("✓ Inserted clean data to 108_1K_coins_ohlcv (main db)")
-
-  # Insert to 1K_coins_ohlcv (main db)
-  dbWriteTable(con, "1K_coins_ohlcv", clean_coins, append = TRUE, row.names = FALSE)
-  print("✓ Inserted clean data to 1K_coins_ohlcv (main db)")
-
-  # Insert to 1K_coins_ohlcv (backtest db)
-  dbWriteTable(con_bt, "1K_coins_ohlcv", clean_coins, append = TRUE, row.names = FALSE)
-  print("✓ Inserted clean data to 1K_coins_ohlcv (backtest db)")
-} else {
-  print("✓ No new data to insert - all records already exist")
-}
+# Replace, not skip: each fetched (slug, UTC day) overwrites whatever that table
+# already holds for it, so a partial day written by an earlier run is completed.
+# Each table is checked on its own (the old code skipped a key found in ANY table,
+# so a row missing from one table never arrived). One transaction per database:
+# dbcp's two tables commit together; cp_backtest commits separately. A failure
+# stops the run; rerunning is safe because the write is idempotent.
+print(paste("Replacing", nrow(all_coins), "fetched rows in the OHLCV tables..."))
+ohlcv_replace_rows(con, c("108_1K_coins_ohlcv", "1K_coins_ohlcv"), all_coins, log = print)
+ohlcv_replace_rows(con_bt, "1K_coins_ohlcv", all_coins, log = print)
 
 # Optional: Update the listings table if needed
 # dbWriteTable(con, "crypto_listings_latest_1000", crypto.listings.latest, overwrite = TRUE, row.names = FALSE)
