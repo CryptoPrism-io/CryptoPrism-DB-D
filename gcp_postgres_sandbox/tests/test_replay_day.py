@@ -29,14 +29,15 @@ def test_a_delete_for_another_day_is_refused():
 
 
 def test_now_is_the_morning_after():
-    query = replay_day.rewrite_query("x >= NOW() - INTERVAL '110 days'", DAY, core=False)
+    query = replay_day.rewrite_query("x >= NOW() - INTERVAL '110 days'", DAY)
     assert query == "x >= TIMESTAMPTZ '2026-12-23 06:00+00' - INTERVAL '110 days'"
 
 
 def test_core_reads_one_day_of_each_signal_table():
-    query = replay_day.rewrite_query('FROM "FE_A" AS o JOIN "FE_B" AS m USING (slug)', DAY, core=True)
+    columns = {"FE_A": ["slug", "a"], "FE_B": ["slug", "b"]}
+    query = replay_day.rewrite_query('FROM "FE_A" AS o JOIN "FE_B" AS m USING (slug)', DAY, columns)
     assert query.count("2026-12-22 00:00+00") == 2
-    assert '"FE_B" WHERE' in query
+    assert '(SELECT "slug", "b" FROM "FE_B" WHERE' in query
 
 
 def test_difference_counts_changed_cells():

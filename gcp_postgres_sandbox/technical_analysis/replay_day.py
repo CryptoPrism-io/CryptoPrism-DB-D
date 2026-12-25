@@ -43,15 +43,24 @@ def rows_to_write(df: pd.DataFrame, as_of: date) -> pd.DataFrame:
     return df[(utc_dates(df["timestamp"]) == as_of).to_numpy()]
 
 
-def rewrite_query(query: str, as_of: date, core: bool) -> str:
-    """The script's own query, as it would have answered on the day after as_of."""
+def rewrite_query(query: str, as_of: date, columns: dict[str, list[str]] | None = None) -> str:
+    """The script's own query, as it would have answered on the day after as_of.
+
+    `columns` is for core: each signal table's columns in the live database. Core counts cells
+    by position, so cp_backtest has to answer with exactly those columns in that order.
+    """
     query = query.replace("NOW()", f"TIMESTAMPTZ '{as_of + timedelta(days=1)} 06:00+00'")
-    if core:
+    if columns:
         day = (
             f"\"timestamp\" >= TIMESTAMPTZ '{as_of} 00:00+00' "
             f"AND \"timestamp\" < TIMESTAMPTZ '{as_of + timedelta(days=1)} 00:00+00'"
         )
-        query = SIGNAL_TABLE.sub(rf'\1 (SELECT * FROM "\2" WHERE {day})', query)
+
+        def one_day(match):
+            names = ", ".join(f'"{name}"' for name in columns[match[2]])
+            return f'{match[1]} (SELECT {names} FROM "{match[2]}" WHERE {day})'
+
+        query = SIGNAL_TABLE.sub(one_day, query)
     return query
 
 
@@ -129,7 +138,13 @@ def install(as_of: date, live: str, backtest: str, core: bool, dry_run: bool) ->
         return engine
 
     def read_sql_query(query, con, *args, **kwargs):
-        query = rewrite_query(str(query), as_of, core)
+        query, columns = str(query), None
+        if core:
+            columns = {
+                table: list(real_read(f'SELECT * FROM "{table}" LIMIT 0', con).columns)
+                for _, table in SIGNAL_TABLE.findall(query)
+            }
+        query = rewrite_query(query, as_of, columns)
         if core:
             if backtest not in engines:
                 engines[backtest] = real_create(engines[live].url.set(database=backtest))
