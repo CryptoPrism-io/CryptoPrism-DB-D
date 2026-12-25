@@ -33,6 +33,24 @@ ohlcv_fetch_start <- function(today, start_env = "", refresh_days = OHLCV_REFRES
   as.Date(today) - refresh_days
 }
 
+# Last UTC day of a backfill, or NULL for "up to now". A bounded backfill keeps the
+# write small: rewriting every day since an old gap can exhaust the RDS disk allowance.
+ohlcv_backfill_end <- function(start_env = "", end_env = "") {
+  if (!nzchar(end_env)) return(NULL)
+  if (!nzchar(start_env)) stop("OHLCV_END_DATE needs OHLCV_START_DATE")
+  end <- as.Date(end_env)
+  if (end < as.Date(start_env)) stop("OHLCV_END_DATE is before OHLCV_START_DATE")
+  end
+}
+
+# Rows whose UTC day lies in [start, end].
+ohlcv_keep_window <- function(df, start, end) {
+  ts <- df$timestamp
+  if (!inherits(ts, "POSIXt")) ts <- as.POSIXct(ts, tz = "UTC")
+  day <- ohlcv_utc_day(ts)
+  df[!is.na(day) & day >= start & day <= end, , drop = FALSE]
+}
+
 ohlcv_utc_day <- function(ts) {
   if (inherits(ts, "POSIXt")) as.Date(ts, tz = "UTC") else as.Date(ts)
 }

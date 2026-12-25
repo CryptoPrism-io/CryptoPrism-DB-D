@@ -12,6 +12,10 @@ on:
         description: 'One-time backfill start date (YYYY-MM-DD). Leave empty for the normal daily run (last 3 days, replaced).'
         required: false
         default: ''
+      end_date:
+        description: 'Last day of the backfill (YYYY-MM-DD, needs start_date). Leave empty to rewrite every day up to now, which is heavy.'
+        required: false
+        default: ''
 
 
 # Never run two OHLCV writes at once; a second run waits for the first.
@@ -64,4 +68,5 @@ jobs:
 
           # One-time historical backfill window (empty = normal daily run / yesterday)
           OHLCV_START_DATE: ${{ github.event.inputs.start_date }}
+          OHLCV_END_DATE: ${{ github.event.inputs.end_date }}
         run: Rscript gcp_postgres_sandbox/data_ingestion/gcp_108k_1kcoins.R
