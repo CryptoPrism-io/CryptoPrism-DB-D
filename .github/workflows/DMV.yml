@@ -5,7 +5,16 @@ on:
     workflows: ["OHLCV"]  # Run DMV only after OHLCV completes
     types:
       - completed
-  workflow_dispatch: {}  # Allow manual execution if needed
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: 'Replay one missed day into cp_backtest (YYYY-MM-DD). Leave empty for the normal run.'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Replay only: write nothing, compare with the rows already stored'
+        type: boolean
+        default: true
 
 concurrency:
   group: daily-pipeline-DMV
@@ -68,7 +77,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -c constraints.txt
       - name: Run ${{ matrix.name }}
-        run: python ${{ matrix.path }}
+        env:
+          AS_OF: ${{ inputs.as_of }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$AS_OF" ]; then
+            python ${{ matrix.path }}
+          elif [ "${{ matrix.name }}" != "fear-greed" ]; then  # refills its own gaps
+            python gcp_postgres_sandbox/technical_analysis/replay_day.py --as-of "$AS_OF" \
+              $([ "$DRY_RUN" = "false" ] || echo --dry-run) ${{ matrix.path }}
+          fi
 
   core:
     needs: producers
@@ -101,4 +119,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -c constraints.txt
       - name: Run gcp_dmv_core.py
-        run: python gcp_postgres_sandbox/technical_analysis/gcp_dmv_core.py
+        env:
+          AS_OF: ${{ inputs.as_of }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$AS_OF" ]; then
+            python gcp_postgres_sandbox/technical_analysis/gcp_dmv_core.py
+          else
+            python gcp_postgres_sandbox/technical_analysis/replay_day.py --as-of "$AS_OF" \
+              $([ "$DRY_RUN" = "false" ] || echo --dry-run) gcp_dmv_core.py
+          fi
