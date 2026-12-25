@@ -19,6 +19,8 @@ Known limit: the coin list and coin ages come from today's listings, not that da
     python replay_day.py --as-of 2026-12-22 --dry-run gcp_dmv_mom.py
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re
