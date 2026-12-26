@@ -57,3 +57,22 @@ def test_write_table_is_skipped_on_live_and_refused_on_backtest():
     assert write_table(pd.DataFrame({"x": [1]}), "FE_TVV", live) is None
     with pytest.raises(SystemExit, match="replace all of FE_TVV"):
         write_table(pd.DataFrame({"x": [1]}), "FE_TVV", backtest)
+
+
+def test_the_coins_are_the_ones_priced_that_day():
+    query = replay_day.rewrite_query(
+        """SELECT "public"."1K_coins_ohlcv".* FROM "public"."1K_coins_ohlcv"
+        INNER JOIN "public"."crypto_listings_latest_1000"
+        ON "public"."1K_coins_ohlcv"."slug" = "public"."crypto_listings_latest_1000"."slug"
+        WHERE "public"."crypto_listings_latest_1000"."cmc_rank" <= 1000""", DAY)
+    assert '= day_listings."slug"' in query and 'day_listings."cmc_rank" <= 1000' in query
+    assert query.count("SELECT DISTINCT slug") == 1 and query.count("AS day_listings") == 1
+    plain = replay_day.rewrite_query("SELECT slug FROM crypto_listings_latest_1000", DAY)
+    assert plain.startswith("SELECT slug FROM (SELECT priced.slug") and plain.endswith("AS day_listings")
+
+
+def test_a_coin_that_left_the_list_keeps_its_listing_date():
+    coins = pd.DataFrame({"slug": ["a", "b", "c"], "date_added": ["2020-01-01", None, None]})
+    known = pd.DataFrame({"slug": ["a", "b"], "date_added": pd.to_datetime(["2019-01-01", "2021-05-05"])})
+    filled = replay_day.fill_listing_dates(coins, known)["date_added"]
+    assert filled[0] == "2020-01-01" and filled[1].startswith("2021-05-05") and pd.isna(filled[2])

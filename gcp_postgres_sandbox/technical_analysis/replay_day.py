@@ -1,9 +1,11 @@
 """Run one DMV script as if today were the day after --as-of, for a day the pipeline missed.
 
 The daily scripts only ever write the newest day, so a day lost to an outage stays missing from
-cp_backtest. This runs the same script, unedited, with three changes:
+cp_backtest. This runs the same script, unedited, with four changes:
 
 - it sees no OHLCV row after the as-of day, and NOW() / Timestamp.now() are the next day
+- the coins are the ones priced on the as-of day, not the ones listed today. Taking today's list
+  would leave out every coin that has dropped off since, and flatter any backtest on that day
 - the live database (DB_NAME) is read-only: its TRUNCATEs, inserts and write_table calls are skipped
 - only rows dated the as-of day are deleted from or written to cp_backtest (DB_NAME_BT)
 
@@ -13,7 +15,8 @@ day the pipeline did write shows whether a replay can be trusted.
 gcp_dmv_core.py joins the live signal tables, which hold only the newest day. In a replay it
 reads that day's signals from cp_backtest instead, so run it after the other scripts.
 
-Known limit: the coin list and coin ages come from today's listings, not that day's.
+Known limit: a coin that is not listed today takes its listing date from the FE_METRICS history,
+and is left out of FE_METRICS if it has none.
 
     python replay_day.py --as-of 2026-12-22 gcp_dmv_mom.py
     python replay_day.py --as-of 2026-12-22 --dry-run gcp_dmv_mom.py
@@ -36,6 +39,7 @@ from sqlalchemy import event
 import db_write
 
 WRITES = re.compile(r"^\s*(TRUNCATE|DELETE|INSERT|UPDATE|DROP|CREATE|ALTER)\b", re.IGNORECASE)
+LISTINGS = re.compile(r'(?:"public"\.)?"?\bcrypto_listings_latest_1000\b"?(\.)?')
 SIGNAL_TABLE = re.compile(r'(FROM|JOIN)\s+"(FE_\w+)"')
 
 
@@ -64,8 +68,22 @@ def rewrite_query(query: str, as_of: date, columns: dict[str, list[str]] | None 
             names = ", ".join(f'"{name}"' for name in columns[match[2]])
             return f'{match[1]} (SELECT {names} FROM "{match[2]}" WHERE {day})'
 
-        query = SIGNAL_TABLE.sub(one_day, query)
-    return query
+        return SIGNAL_TABLE.sub(one_day, query)
+
+    coins = (
+        f"(SELECT priced.slug, 1 AS cmc_rank, listed.date_added, '{as_of}' AS last_updated "
+        'FROM (SELECT DISTINCT slug FROM "1K_coins_ohlcv" '
+        f"WHERE \"timestamp\" >= TIMESTAMPTZ '{as_of} 00:00+00' "
+        f"AND \"timestamp\" < TIMESTAMPTZ '{as_of + timedelta(days=1)} 00:00+00') AS priced "
+        'LEFT JOIN "public"."crypto_listings_latest_1000" AS listed USING (slug)) AS day_listings'
+    )
+    return LISTINGS.sub(lambda match: "day_listings." if match[1] else coins, query)
+
+
+def fill_listing_dates(coins: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
+    """Give coins that are no longer listed the date_added that FE_METRICS stored for them."""
+    dates = known.drop_duplicates("slug").set_index("slug")["date_added"].astype(str)
+    return coins.assign(date_added=coins["date_added"].fillna(coins["slug"].map(dates)))
 
 
 def deletes_another_day(statement: str, parameters, as_of: date) -> bool:
@@ -165,11 +183,20 @@ def install(as_of: date, live: str, backtest: str, core: bool, dry_run: bool) ->
                 for _, table in SIGNAL_TABLE.findall(query)
             }
         query = rewrite_query(query, as_of, columns)
+        if backtest not in engines:
+            engines[backtest] = real_create(engines[live].url.set(database=backtest))
         if core:
-            if backtest not in engines:
-                engines[backtest] = real_create(engines[live].url.set(database=backtest))
             con = engines[backtest]
         df = real_read(query, con, *args, **kwargs)
+        if "date_added" in df.columns and df["date_added"].isna().any():
+            known = real_read(
+                'SELECT DISTINCT slug, date_added FROM "FE_METRICS" WHERE date_added IS NOT NULL '
+                f"AND \"timestamp\" >= TIMESTAMPTZ '{as_of - timedelta(days=5)} 00:00+00' "
+                f"AND \"timestamp\" < TIMESTAMPTZ '{as_of + timedelta(days=5)} 00:00+00'",
+                engines[backtest],
+            )
+            df = fill_listing_dates(df, known)
+            print(f"replay: {df['date_added'].isna().sum()} coins have no known listing date", flush=True)
         if "timestamp" in df.columns:
             df = df[(utc_dates(df["timestamp"]) <= as_of).to_numpy()].reset_index(drop=True)
         return df
