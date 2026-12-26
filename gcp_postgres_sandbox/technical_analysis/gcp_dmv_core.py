@@ -5,6 +5,7 @@ import logging
 import os
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
+from db_write import write_table  # same folder: DELETE + COPY in one transaction
 from sqlalchemy.exc import SQLAlchemyError
 
 from dmv_ranges import compute_dmv_scores
@@ -100,11 +101,8 @@ with gcp_engine.connect() as conn:
     )).fetchall()}
 df = df[[c for c in df.columns if c in fe_dmv_all_cols]]
 
-# TRUNCATE and INSERT for FE_DMV_ALL
-with gcp_engine.connect() as conn:
-    conn.execute(text('TRUNCATE TABLE "FE_DMV_ALL"'))
-    conn.commit()
-df.to_sql('FE_DMV_ALL', con=gcp_engine, if_exists='append', index=False, method='multi', chunksize=200)
+# Replace all rows of FE_DMV_ALL, keep the table structure (one transaction)
+write_table(df, 'FE_DMV_ALL', gcp_engine, keep_schema=True)
 logger.info("FE_DMV_ALL uploaded.")
 
 dmv_scores = pd.concat([df[['slug', 'timestamp']], compute_dmv_scores(df)], axis=1)
@@ -115,11 +113,8 @@ print(f"✅ Per-slug latest timestamp filtered. {df.shape[0]} slugs retained.")
 logger.info(f"Remaining rows: {df.shape[0]}")
 
 try:
-    # TRUNCATE and INSERT for FE_DMV_SCORES
-    with gcp_engine.connect() as conn:
-        conn.execute(text('TRUNCATE TABLE "FE_DMV_SCORES"'))
-        conn.commit()
-    dmv_scores.to_sql('FE_DMV_SCORES', con=gcp_engine, if_exists='append', index=False, method='multi', chunksize=BATCH_SIZE)
+    # Replace all rows of FE_DMV_SCORES, keep the table structure (one transaction)
+    write_table(dmv_scores, 'FE_DMV_SCORES', gcp_engine, keep_schema=True)
     logger.info("FE_DMV_SCORES uploaded.")
 except SQLAlchemyError as e:
     logger.error(f"Error uploading scores: {e}")
