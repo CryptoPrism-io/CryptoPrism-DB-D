@@ -129,3 +129,10 @@ jobs:
             python gcp_postgres_sandbox/technical_analysis/replay_day.py --as-of "$AS_OF" \
               $([ "$DRY_RUN" = "false" ] || echo --dry-run) gcp_dmv_core.py
           fi
+
+      # ops.stale_tables names the cache if this keeps failing. It must not fail DMV: the jobs
+      # that follow need the indicators, not the cache.
+      - name: Refresh the stored views
+        if: ${{ !inputs.as_of || !inputs.dry_run }}
+        continue-on-error: true
+        run: python database/refresh_cache.py

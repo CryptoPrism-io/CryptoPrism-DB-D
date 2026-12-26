@@ -41,3 +41,23 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
         run: python -m pytest
+
+  database-objects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install asyncpg==0.30.0 pytest==8.3.4
+      # Not a service container: those cannot be given the preload setting pg_stat_statements needs.
+      - name: Start a throwaway Postgres
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 \
+            -c shared_preload_libraries=pg_stat_statements
+          timeout 60 sh -c 'until docker exec pg pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
+      - name: Test the saved views and indexes
+        env:
+          TEST_PG_URL: postgresql://postgres@127.0.0.1:5432/postgres
+        run: python -m pytest database/tests -c /dev/null --rootdir database
