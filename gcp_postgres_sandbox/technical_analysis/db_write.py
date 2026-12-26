@@ -13,8 +13,9 @@ until the inserts finish, and leaves it empty for good if they fail.
 ``write_table`` does the whole write in one transaction:
 
 1. Set a local ``lock_timeout`` so a blocked lock fails fast instead of hanging.
-2. ``DELETE FROM`` the table. DELETE takes ROW EXCLUSIVE, which plain readers
-   don't block. Readers see the old rows until commit, then the new rows.
+2. ``LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`` (one writer at a time;
+   plain readers are not blocked), then ``DELETE FROM`` the table. Readers
+   see the old rows until commit, then the new rows.
 3. One ``COPY ... FROM STDIN`` from an in-memory CSV (psycopg2 or pg8000).
 
 ``keep_schema=False`` (default, like ``to_sql(..., if_exists="replace")``): if
@@ -159,6 +160,18 @@ def _copy(conn: Connection, table: str, df: pd.DataFrame, temporary: bool = Fals
         cursor.close()
 
 
+def _lock_and_delete(conn: Connection, target: str) -> None:
+    """Delete all rows, holding off other writers until commit.
+
+    Two concurrent DELETE + COPY writers would otherwise both keep their rows
+    (READ COMMITTED: the second DELETE can't see the first one's new rows).
+    SHARE ROW EXCLUSIVE conflicts with itself and with other writers, not with
+    plain readers (ACCESS SHARE). lock_timeout bounds the wait.
+    """
+    conn.exec_driver_sql(f"LOCK TABLE {target} IN SHARE ROW EXCLUSIVE MODE")
+    conn.exec_driver_sql(f"DELETE FROM {target}")
+
+
 def _same_type(have: str | None, want: str) -> bool:
     """True if COPY straight into a column of type ``have`` stores what an INSERT of ``want`` would."""
     return have == want or (want == "text" and have in ("text", "character varying"))
@@ -231,11 +244,11 @@ def write_table(
                     _copy(conn, table, df)
             elif not keep_schema:
                 mode = "delete+copy"
-                conn.exec_driver_sql(f"DELETE FROM {target}")
+                _lock_and_delete(conn, target)
                 if len(df):
                     _copy(conn, table, df)
             else:
-                conn.exec_driver_sql(f"DELETE FROM {target}")
+                _lock_and_delete(conn, target)
                 target_types = {e[0]: e[1] for e in existing}
                 if all(_same_type(target_types.get(name), want) for name, want in desired):
                     mode = "delete+copy"

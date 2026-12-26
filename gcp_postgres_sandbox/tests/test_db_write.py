@@ -266,6 +266,61 @@ def test_concurrent_reader_never_sees_empty_or_missing_table(engine, keep):
     assert n_new in seen
 
 
+@pytest.mark.parametrize("keep", [False, True])
+def test_concurrent_writers_leave_one_set_of_rows(engine, keep):
+    """Two writers at once: the second waits for the first, then replaces it.
+    Without the writer lock both row sets survived (300k + 300k = 600k)."""
+    n = 150_000
+    rng = np.random.default_rng(5)
+    frames = [pd.DataFrame({"slug": np.arange(n).astype(str), "v": rng.random(n), "w": float(k)}) for k in (1, 2)]
+    write_table(frames[0].head(10), "dbw_test_race", engine, keep_schema=keep)
+
+    errors, reader_waits, stop = [], [], threading.Event()
+
+    def writer(df):
+        try:
+            write_table(df, "dbw_test_race", engine, lock_timeout="30s", keep_schema=keep)
+        except Exception as exc:
+            errors.append(exc)
+
+    def reader():
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            while not stop.is_set():
+                started = time.monotonic()
+                conn.exec_driver_sql('SELECT count(*) FROM "dbw_test_race"').scalar()
+                reader_waits.append(time.monotonic() - started)
+
+    r = threading.Thread(target=reader, daemon=True)
+    r.start()
+    writers = [threading.Thread(target=writer, args=(df,)) for df in frames]
+    for t in writers:
+        t.start()
+    for t in writers:
+        t.join()
+    stop.set()
+    r.join()
+
+    assert not errors
+    result = read(engine, "dbw_test_race")
+    assert len(result) == n
+    assert result["w"].nunique() == 1  # all rows from one writer
+    assert max(reader_waits) < 1.0  # the writer lock never blocks plain readers
+
+
+def test_second_writer_fails_within_lock_timeout(engine):
+    write_table(tricky_frame(10), "dbw_test_wlock", engine)
+    release, t = _with_lock_held(engine, 'LOCK TABLE "dbw_test_wlock" IN SHARE ROW EXCLUSIVE MODE')
+    try:
+        started = time.monotonic()
+        with pytest.raises(DBAPIError, match="lock timeout|failed transaction"):
+            write_table(tricky_frame(20), "dbw_test_wlock", engine, lock_timeout="1s")
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+        t.join()
+    assert len(read(engine, "dbw_test_wlock")) == 10
+
+
 # ---- keep_schema=True: the TRUNCATE + to_sql(append) pattern -----------------
 
 KEEP_DDL = """
