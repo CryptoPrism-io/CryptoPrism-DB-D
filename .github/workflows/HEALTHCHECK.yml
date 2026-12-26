@@ -50,7 +50,7 @@ jobs:
           set -o pipefail
           python aws_pipeline_healthcheck.py 2>&1 | tee health.txt
 
-      # One message when the check starts failing, not one an hour until it is fixed.
+      # One message per problem, not one an hour until it is fixed.
       - name: Tell Telegram
         if: failure()
         env:
@@ -59,11 +59,17 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/HEALTHCHECK.yml/runs?status=completed&branch=$GITHUB_REF_NAME&per_page=1" --jq '.workflow_runs[0].conclusion')
-          if [ "$previous" = "failure" ]; then echo "already reported"; exit 0; fi
+          # The problems without their numbers: ages and dates change every hour.
+          problems() { grep -oE 'HEALTHCHECK FAILED.*|  - [^:]+: .*' | tr -d '0-9' | sort -u; }
+          before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/HEALTHCHECK.yml/runs?status=completed&branch=$GITHUB_REF_NAME&per_page=1" --jq '.workflow_runs[0] | select(.conclusion == "failure") | .id' || true)
+          if [ -n "$before" ]; then
+            now=$(problems < health.txt || true)
+            then=$(gh run view "$before" --repo "$GITHUB_REPOSITORY" --log | problems || true)
+            if [ -n "$now" ] && [ "$now" = "$then" ]; then echo "already reported"; exit 0; fi
+          fi
           found=$(sed -n '/HEALTHCHECK FAILED/,$p' health.txt 2>/dev/null | head -c 3000)
-          curl -sS --fail -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+          curl -sS --fail --retry 3 --retry-all-errors -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=CryptoPrism data check failed
-          ${found:-The check did not start.}
+          ${found:-The check itself crashed. See the log.}
           ${RUN_URL}"

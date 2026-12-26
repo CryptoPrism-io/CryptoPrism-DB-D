@@ -16,9 +16,10 @@ on:
         type: boolean
         default: true
       only:
-        description: 'Replay only: one step by name (volatility, mom, ...), when the rest of the day is fine'
-        required: false
+        description: 'Replay only: run one step, when the rest of the day is fine'
+        type: choice
         default: ''
+        options: ['', metrics, trend-volume, volatility, mom, osc, rat, candle, dow, levels]
 
 concurrency:
   group: daily-pipeline-DMV
@@ -86,7 +87,9 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           ONLY: ${{ inputs.only }}
         run: |
-          if [ -z "$AS_OF" ]; then
+          if [ -z "$AS_OF" ] && [ -n "$ONLY" ]; then
+            echo "::error::one step on its own needs a day to replay"; exit 1
+          elif [ -z "$AS_OF" ]; then
             python ${{ matrix.path }}
           elif [ -n "$ONLY" ] && [ "$ONLY" != "${{ matrix.name }}" ]; then
             echo "not asked for"
