@@ -17,6 +17,7 @@ Reads the same env vars the workflows already provide:
 Optional:
     DB_SSLMODE                 (default: require)
     HEALTHCHECK_MAX_AGE_DAYS   (default: 2)  max allowed staleness for daily tables
+    DB_NAME_BT                 also check the daily history tables in this database
     HEALTHCHECK_SKIP_FRESHNESS (set to "1" to only test connectivity/auth)
 
 Exit codes: 0 = healthy, 1 = a check failed.
@@ -24,7 +25,7 @@ Exit codes: 0 = healthy, 1 = a check failed.
 import os
 import sys
 import socket
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 
 
 def fail(msg: str) -> "None":
@@ -64,6 +65,49 @@ def to_utc(v):
 
 def step(msg: str) -> None:
     print(f"[healthcheck] .... - {msg}")
+
+
+# The daily history tables in cp_backtest. A day lost here stays lost until somebody replays it.
+HISTORY_TABLES = [
+    "FE_MOMENTUM", "FE_MOMENTUM_SIGNALS", "FE_OSCILLATOR", "FE_OSCILLATORS_SIGNALS", "FE_TVV",
+    "FE_TVV_SIGNALS", "FE_RATIOS", "FE_RATIOS_SIGNALS", "FE_METRICS", "FE_METRICS_SIGNAL",
+    "FE_PCT_CHANGE", "FE_DMV_ALL", "FE_DMV_SCORES", "FE_CANDLESTICK_SIGNALS", "FE_DOW_PATTERNS",
+    "FE_PRICE_LEVELS",
+]
+HISTORY_DAYS = 7
+MIN_COINS = 900
+
+
+def thin_days(counts: dict, today: date) -> list:
+    """(day, coins) for each recent day with too few coins. Yesterday may still be on its way."""
+    days = [today - timedelta(days=n) for n in range(HISTORY_DAYS + 1, 1, -1)]
+    return [(day, counts.get(day, 0)) for day in days if counts.get(day, 0) < MIN_COINS]
+
+
+def day_counts(cur, table: str, today: date) -> dict:
+    cur.execute(
+        f"""SELECT ("timestamp" AT TIME ZONE 'UTC')::date, count(DISTINCT slug) FROM "{table}"
+            WHERE "timestamp" >= %s AND "timestamp" < %s GROUP BY 1""",
+        (datetime.combine(today - timedelta(days=HISTORY_DAYS + 1), datetime.min.time(), timezone.utc),
+         datetime.combine(today, datetime.min.time(), timezone.utc)),
+    )
+    return dict(cur.fetchall())
+
+
+def history_problems(cur, tables: list, today: date) -> list:
+    problems = []
+    for table in tables:
+        try:
+            thin = thin_days(day_counts(cur, table, today), today)
+        except Exception as e:  # noqa: BLE001
+            cur.connection.rollback()
+            problems.append(f"{table}: could not count its days ({e})")
+            continue
+        if thin:
+            problems.append(f"{table}: too few coins on " + ", ".join(f"{d} ({n})" for d, n in thin))
+        else:
+            ok(f"{table} has every one of the last {HISTORY_DAYS} finished days")
+    return problems
 
 
 def main() -> None:
@@ -124,11 +168,11 @@ def main() -> None:
     checks = [
         ("crypto_listings_latest_1000", "last_updated"),
         ("1K_coins_ohlcv", "timestamp"),
-        ("108_1K_coins_ohlcv", "timestamp"),
         # DMV outputs the API reads. These froze for 4 days (2026-11-19..22) while
         # the checks above stayed green, so they are checked too.
         ("FE_DMV_ALL", "timestamp"),
         ("FE_DMV_SCORES", "timestamp"),
+        ("ML_SIGNALS_V2", "timestamp"),
     ]
     now = datetime.now(timezone.utc)
     problems = []
@@ -154,10 +198,24 @@ def main() -> None:
         else:
             ok(f"{table} fresh (newest {col}={mx}, {age_days:.1f} days old)")
 
+    # ---- 5. Whole days (catches a day that was half written, or erased later) -
+    problems += history_problems(cur, ["1K_coins_ohlcv"], now.date())
     conn.close()
 
+    backtest = os.getenv("DB_NAME_BT")
+    if backtest:
+        try:
+            conn = psycopg2.connect(
+                host=host, port=port, user=user, password=os.environ["DB_PASSWORD"],
+                dbname=backtest, sslmode=sslmode, connect_timeout=20,
+            )
+        except Exception as e:  # noqa: BLE001
+            fail(f"{backtest} connect failed: {e}")
+        problems += history_problems(conn.cursor(), HISTORY_TABLES, now.date())
+        conn.close()
+
     if problems:
-        fail("data freshness problems -> pipeline likely not writing:\n  - " + "\n  - ".join(problems))
+        fail("data problems:\n  - " + "\n  - ".join(problems))
 
     print("\n[healthcheck] ALL CHECKS PASSED - AWS path and pipeline are healthy.")
     sys.exit(0)

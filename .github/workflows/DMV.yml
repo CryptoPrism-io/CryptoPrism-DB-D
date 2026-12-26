@@ -15,6 +15,11 @@ on:
         description: 'Replay only: write nothing, compare with the rows already stored'
         type: boolean
         default: true
+      only:
+        description: 'Replay only: run one step, when the rest of the day is fine'
+        type: choice
+        default: ''
+        options: ['', metrics, trend-volume, volatility, mom, osc, rat, candle, dow, levels]
 
 concurrency:
   group: daily-pipeline-DMV
@@ -80,9 +85,14 @@ jobs:
         env:
           AS_OF: ${{ inputs.as_of }}
           DRY_RUN: ${{ inputs.dry_run }}
+          ONLY: ${{ inputs.only }}
         run: |
-          if [ -z "$AS_OF" ]; then
+          if [ -z "$AS_OF" ] && [ -n "$ONLY" ]; then
+            echo "::error::one step on its own needs a day to replay"; exit 1
+          elif [ -z "$AS_OF" ]; then
             python ${{ matrix.path }}
+          elif [ -n "$ONLY" ] && [ "$ONLY" != "${{ matrix.name }}" ]; then
+            echo "not asked for"
           elif [ "${{ matrix.name }}" != "fear-greed" ]; then  # refills its own gaps
             python gcp_postgres_sandbox/technical_analysis/replay_day.py --as-of "$AS_OF" \
               $([ "$DRY_RUN" = "false" ] || echo --dry-run) ${{ matrix.path }}
@@ -90,6 +100,7 @@ jobs:
 
   core:
     needs: producers
+    if: inputs.only == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: testsecrets

@@ -13,12 +13,14 @@ from datetime import date
 from google.cloud import bigquery
 
 
+# Each window starts at midnight UTC. One that starts mid-day counts part of its oldest day and
+# writes that low number over the full one.
 QUERIES = {
     "sol": """
         SELECT DATE(block_timestamp) AS d,
           COUNT(DISTINCT source) + COUNT(DISTINCT destination) AS v
         FROM `bigquery-public-data.crypto_solana_mainnet_us.Token Transfers`
-        WHERE block_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)
+        WHERE block_timestamp >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
         GROUP BY d ORDER BY d DESC
     """,
     "near": """
@@ -32,12 +34,12 @@ QUERIES = {
         SELECT DATE(timestamp) AS d, COUNT(DISTINCT address) AS v FROM (
           SELECT timestamp, sender AS address
           FROM `bigquery-public-data.crypto_multiversx_mainnet_eu.operations`
-          WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)
+          WHERE timestamp >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
             AND sender IS NOT NULL
           UNION ALL
           SELECT timestamp, receiver AS address
           FROM `bigquery-public-data.crypto_multiversx_mainnet_eu.operations`
-          WHERE timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)
+          WHERE timestamp >= TIMESTAMP(DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY))
             AND receiver IS NOT NULL
         ) GROUP BY d ORDER BY d DESC
     """,

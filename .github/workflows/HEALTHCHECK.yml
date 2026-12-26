@@ -11,6 +11,10 @@ on:
     - cron: '15 * * * *'   # every hour at :15 (avoids the 00:30 LISTINGS run)
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  actions: read  # to see whether the run before this one failed too
+
 jobs:
   healthcheck:
     # IMPORTANT: keep this runner in sync with the DB-D data workflows
@@ -39,6 +43,33 @@ jobs:
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_NAME: ${{ secrets.DB_NAME }}
+          DB_NAME_BT: ${{ secrets.DB_NAME_BT }}
           DB_SSLMODE: require
           HEALTHCHECK_MAX_AGE_DAYS: '2'
-        run: python aws_pipeline_healthcheck.py
+        run: |
+          set -o pipefail
+          python aws_pipeline_healthcheck.py 2>&1 | tee health.txt
+
+      # One message per problem, not one an hour until it is fixed.
+      - name: Tell Telegram
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # The problems without their numbers: ages and dates change every hour.
+          problems() { grep -oE 'HEALTHCHECK FAILED.*|  - [^:]+: .*' | tr -d '0-9' | sort -u; }
+          before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/HEALTHCHECK.yml/runs?status=completed&branch=$GITHUB_REF_NAME&per_page=1" --jq '.workflow_runs[0] | select(.conclusion == "failure") | .id' || true)
+          if [ -n "$before" ]; then
+            now=$(problems < health.txt || true)
+            then=$(gh run view "$before" --repo "$GITHUB_REPOSITORY" --log | problems || true)
+            if [ -n "$now" ] && [ "$now" = "$then" ]; then echo "already reported"; exit 0; fi
+          fi
+          found=$(sed -n '/HEALTHCHECK FAILED/,$p' health.txt 2>/dev/null | head -c 3000)
+          curl -sS --fail --retry 3 --retry-all-errors -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=CryptoPrism data check failed
+          ${found:-The check itself crashed. See the log.}
+          ${RUN_URL}"
