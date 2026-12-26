@@ -67,7 +67,13 @@ gcp_engine_bt = create_engine(f'postgresql+pg8000://{db_user}:{db_password}@{db_
 
 # Executing the query and fetching the results directly into a pandas DataFrame
 with gcp_engine.connect() as connection:
-    query = 'SELECT * FROM "1K_coins_ohlcv"'  # Enclose only the table name in double quotes
+    # Every coin's whole history: ATH, ATL and cumulative return need all of it. Only listed
+    # coins, though: the metrics are joined to crypto_listings_latest_1000 below and the rest
+    # were dropped there, after ~1.7M of the ~2.8M rows had been read and computed on.
+    query = """
+        SELECT o.* FROM "1K_coins_ohlcv" o
+        WHERE o.slug IN (SELECT slug FROM crypto_listings_latest_1000)
+    """
     all_coins_ohlcv_filtered = pd.read_sql_query(query, connection)
 
     query = "SELECT * FROM crypto_listings_latest_1000"
