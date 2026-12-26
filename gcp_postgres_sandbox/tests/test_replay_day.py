@@ -5,6 +5,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+import pytest
+from sqlalchemy.engine import make_url
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "technical_analysis"))
 import replay_day  # noqa: E402
@@ -44,3 +46,12 @@ def test_difference_counts_changed_cells():
     new = pd.DataFrame({"slug": ["a", "b"], "x": [1.0, 2.0]})
     stored = pd.DataFrame({"slug": ["a", "b"], "x": [1.0, 3.0]})
     assert "cells=2 different=1" in replay_day.difference(new, stored)
+
+
+def test_write_table_is_skipped_on_live_and_refused_on_backtest():
+    write_table = replay_day.live_only_write_table("dbcp")
+    live = type("E", (), {"url": make_url("postgresql+pg8000://u@h/dbcp")})()
+    backtest = type("E", (), {"url": make_url("postgresql+pg8000://u@h/cp_backtest")})()
+    assert write_table(pd.DataFrame({"x": [1]}), "FE_TVV", live) is None
+    with pytest.raises(SystemExit, match="replace all of FE_TVV"):
+        write_table(pd.DataFrame({"x": [1]}), "FE_TVV", backtest)

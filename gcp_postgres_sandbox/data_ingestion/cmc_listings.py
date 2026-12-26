@@ -9,9 +9,15 @@ filters for top 1000 coins by cmc_rank, and writes to a database.
 """
 
 import os
+import sys
+from pathlib import Path
+
 import requests
 import pandas as pd
 from sqlalchemy import create_engine
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "technical_analysis"))
+from db_write import write_table  # noqa: E402  DELETE + COPY in one transaction
 
 
 def fetch_listings(api_key: str) -> dict:
@@ -109,9 +115,7 @@ def upload_to_db(df: pd.DataFrame, db_url: str, table: str):
     Write DataFrame to the specified table in the database.
     """
     engine = create_engine(db_url)
-    with engine.begin() as conn:
-        df.to_sql(table, conn, if_exists="replace", index=False,
-                  method="multi", chunksize=200)
+    write_table(df, table, engine)  # recreated only when the columns change
     engine.dispose()
 
 

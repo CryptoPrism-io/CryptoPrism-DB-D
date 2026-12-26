@@ -4,6 +4,7 @@ import numpy as np
 import time
 import logging
 from sqlalchemy import create_engine, text
+from db_write import write_table  # same folder: DELETE + COPY in one transaction
 import os
 from dotenv import load_dotenv
 
@@ -265,12 +266,8 @@ def ensure_signals_columns(df):
 # 🔹 Push Data to Database with TRUNCATE + INSERT
 def push_to_db(df, table_name):
     engine = create_db_engine()
-    # Use TRUNCATE + INSERT to preserve table structure
-    with engine.connect() as conn:
-        conn.execute(text(f'TRUNCATE TABLE "{table_name}"'))
-        conn.commit()
-    df.to_sql(table_name, con=engine, if_exists="append", index=False,
-              method="multi", chunksize=200)
+    # Replace all rows, keep the table structure (one transaction, no TRUNCATE lock)
+    write_table(df, table_name, engine, keep_schema=True)
     engine.dispose()
     logging.info(f"✅ {table_name} uploaded successfully!")
 
