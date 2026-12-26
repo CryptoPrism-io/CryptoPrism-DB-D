@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
 from sqlalchemy import create_engine
-from db_write import write_table  # same folder: DELETE + COPY in one transaction
+from db_write import replace_rows, write_table  # same folder: DELETE + COPY in one transaction
 import pandas as pd
 warnings.filterwarnings('ignore')
 
@@ -233,13 +233,8 @@ print("Metrics DataFrame uploaded to dbcp database successfully!")
 # Create a SQLAlchemy engine for PostgreSQL
 gcp_engine_bt = create_engine(f'postgresql+pg8000://{db_user}:{db_password}@{db_host}:{db_port}/{db_name_bt}', pool_pre_ping=True)
 
-# DELETE + INSERT for FE_METRICS (cp_backtest) - accumulate without duplicates
-if 'timestamp' in metrics.columns:
-    for ts in metrics['timestamp'].dropna().unique():
-        with gcp_engine_bt.connect() as conn:
-            conn.execute(text('DELETE FROM "FE_METRICS" WHERE "timestamp" = :ts'), {"ts": ts})
-            conn.commit()
-metrics.to_sql('FE_METRICS', con=gcp_engine_bt, if_exists='append', index=False, method='multi', chunksize=200)
+# FE_METRICS (cp_backtest) keeps every other row of its history
+replace_rows(metrics, 'FE_METRICS', gcp_engine_bt)
 
 print("Metrics DataFrame uploaded to cp_backtest database successfully!")
 
@@ -299,13 +294,8 @@ print("FE_METRICS_SIGNAL DataFrame uploaded to dbcp database successfully!")
 # Create a SQLAlchemy engine for PostgreSQL
 gcp_engine_bt = create_engine(f'postgresql+pg8000://{db_user}:{db_password}@{db_host}:{db_port}/{db_name_bt}', pool_pre_ping=True)
 
-# DELETE + INSERT for FE_METRICS_SIGNAL (cp_backtest) - accumulate without duplicates
-if 'timestamp' in metrics_signal.columns:
-    for ts in metrics_signal['timestamp'].dropna().unique():
-        with gcp_engine_bt.connect() as conn:
-            conn.execute(text('DELETE FROM "FE_METRICS_SIGNAL" WHERE "timestamp" = :ts'), {"ts": ts})
-            conn.commit()
-metrics_signal.to_sql('FE_METRICS_SIGNAL', con=gcp_engine_bt, if_exists='append', index=False, method='multi', chunksize=200)
+# FE_METRICS_SIGNAL (cp_backtest) keeps every other row of its history
+replace_rows(metrics_signal, 'FE_METRICS_SIGNAL', gcp_engine_bt)
 
 end_time = time.time()
 elapsed_time_seconds = end_time - start_time

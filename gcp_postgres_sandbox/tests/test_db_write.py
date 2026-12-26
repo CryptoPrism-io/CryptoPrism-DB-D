@@ -27,7 +27,7 @@ _root = Path(__file__).resolve().parents[1]
 for _path in (_root / "gcp_postgres_sandbox" / "technical_analysis", _root / "technical_analysis"):
     if _path.is_dir():
         sys.path.insert(0, str(_path))
-from db_write import write_table  # noqa: E402
+from db_write import replace_rows, write_table  # noqa: E402
 
 DB_URL = os.getenv("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DB_URL, reason="TEST_DATABASE_URL not set")
@@ -400,3 +400,36 @@ def test_keep_schema_missing_table_is_created_like_append(engine):
     assert [t for _, t in column_types(engine, "dbw_test_k_made_old")] == \
         [t for _, t in column_types(engine, "dbw_test_k_made_new")]
     pd.testing.assert_frame_equal(read(engine, "dbw_test_k_made_old"), read(engine, "dbw_test_k_made_new"))
+
+
+def history(engine, *rows):
+    frame = pd.DataFrame(rows, columns=["slug", "timestamp", "v"])
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True)
+    return frame
+
+
+def stored(engine):
+    with engine.connect() as conn:
+        return sorted(map(tuple, conn.execute(text(
+            "SELECT slug, extract(day FROM timestamp AT TIME ZONE 'UTC')::int, v FROM dbw_test_hist"
+        ))))
+
+
+def seed(engine):
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE dbw_test_hist (slug text, timestamp timestamptz, v int NOT NULL)"))
+    replace_rows(history(engine, ("a", "2026-10-15", 1), ("b", "2026-10-15", 1)), "dbw_test_hist", engine)
+
+
+def test_a_coin_that_lags_does_not_erase_the_day_for_others(engine):
+    seed(engine)
+    replace_rows(history(engine, ("a", "2026-10-16", 2), ("b", "2026-10-15", 9)), "dbw_test_hist", engine)
+    assert stored(engine) == [("a", 15, 1), ("a", 16, 2), ("b", 15, 9)]
+
+
+def test_a_failed_insert_keeps_the_stored_rows_and_shows_the_real_error(engine):
+    seed(engine)
+    bad = history(engine, ("a", "2026-10-15", 5), ("b", "2026-10-15", None))
+    with pytest.raises(DBAPIError, match="null value"):
+        replace_rows(bad, "dbw_test_hist", engine)
+    assert stored(engine) == [("a", 15, 1), ("b", 15, 1)]

@@ -5,7 +5,7 @@ import logging
 import os
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
-from db_write import write_table  # same folder: DELETE + COPY in one transaction
+from db_write import replace_rows, write_table  # same folder: DELETE + COPY in one transaction
 from sqlalchemy.exc import SQLAlchemyError
 
 from dmv_ranges import compute_dmv_scores
@@ -120,22 +120,16 @@ except SQLAlchemyError as e:
     logger.error(f"Error uploading scores: {e}")
     exit(1)
 
-# --- Push to Backtest Database (DELETE + INSERT to prevent duplicates) ---
+# --- Push to Backtest Database (keeps every other row of its history) ---
 gcp_engine_bt = create_engine(f'postgresql+pg8000://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME_BT}')
 try:
-    # Delete existing rows for the timestamps being inserted
-    if 'timestamp' in df.columns:
-        for ts in df['timestamp'].dropna().unique():
-            with gcp_engine_bt.connect() as conn:
-                conn.execute(text('DELETE FROM "FE_DMV_ALL" WHERE "timestamp" = :ts'), {"ts": ts})
-                conn.execute(text('DELETE FROM "FE_DMV_SCORES" WHERE "timestamp" = :ts'), {"ts": ts})
-                conn.commit()
-    df.to_sql('FE_DMV_ALL', con=gcp_engine_bt, if_exists='append', index=False, method='multi', chunksize=200)
+    replace_rows(df, 'FE_DMV_ALL', gcp_engine_bt)
     logger.info("FE_DMV_ALL appended to cp_backtest.")
-    dmv_scores.to_sql('FE_DMV_SCORES', con=gcp_engine_bt, if_exists='append', index=False, method='multi', chunksize=BATCH_SIZE)
+    replace_rows(dmv_scores, 'FE_DMV_SCORES', gcp_engine_bt)
     logger.info("FE_DMV_SCORES appended to cp_backtest.")
 except SQLAlchemyError as e:
     logger.error(f"Error uploading to backtest: {e}")
+    exit(1)
 finally:
     gcp_engine_bt.dispose()
 

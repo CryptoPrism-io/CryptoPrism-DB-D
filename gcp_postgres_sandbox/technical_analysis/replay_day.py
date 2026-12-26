@@ -73,7 +73,8 @@ def deletes_another_day(statement: str, parameters, as_of: date) -> bool:
     if not re.match(r"\s*DELETE\b", statement, re.IGNORECASE):
         return False
     values = parameters.values() if isinstance(parameters, dict) else parameters
-    return [utc_dates([value])[0] for value in values] != [as_of]
+    moments = [value for value in values if not isinstance(value, list)]  # a list is the slugs
+    return [utc_dates([value])[0] for value in moments] != [as_of]
 
 
 def difference(new: pd.DataFrame, stored: pd.DataFrame) -> str:
