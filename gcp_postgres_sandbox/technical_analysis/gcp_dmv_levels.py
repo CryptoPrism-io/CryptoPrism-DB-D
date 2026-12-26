@@ -23,6 +23,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from scipy.signal import find_peaks
 from sqlalchemy import create_engine, text
+from db_write import write_table  # same folder: DELETE + COPY in one transaction
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -184,10 +185,8 @@ BIN_COLS = ["m_lvl_fib_proximity_bin", "m_lvl_atr_band_bin"]
 
 
 def push_to_db(df, table_name, engine):
-    with engine.connect() as conn:
-        conn.execute(text(f'TRUNCATE TABLE "{table_name}"'))
-        conn.commit()
-    df.to_sql(table_name, con=engine, if_exists="append", index=False, method="multi", chunksize=200)
+    # Replace all rows, keep the table structure (one transaction, no TRUNCATE lock)
+    write_table(df, table_name, engine, keep_schema=True)
     logger.info(f"{table_name} (dbcp) uploaded.")
 
 

@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
 from sqlalchemy import create_engine
+from db_write import write_table  # same folder: DELETE + COPY in one transaction
 import pandas as pd
 warnings.filterwarnings('ignore')
 
@@ -218,8 +219,8 @@ from sqlalchemy import create_engine, text
 # Create a SQLAlchemy engine for PostgreSQL (pool_pre_ping keeps connections alive)
 gcp_engine = create_engine(f'postgresql+pg8000://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}', pool_pre_ping=True)
 
-# Replace FE_METRICS in dbcp (drop+create to keep schema in sync)
-metrics.to_sql('FE_METRICS', con=gcp_engine, if_exists='replace', index=False, method='multi', chunksize=200)
+# Replace FE_METRICS in dbcp (recreated only when its columns change)
+write_table(metrics, 'FE_METRICS', gcp_engine)
 
 print("Metrics DataFrame uploaded to dbcp database successfully!")
 
@@ -284,11 +285,8 @@ from sqlalchemy import create_engine
 
 # Create a SQLAlchemy engine to connect to the MySQL database
 
-# TRUNCATE and INSERT for FE_METRICS_SIGNAL (dbcp) - signal schema unchanged
-with gcp_engine.connect() as conn:
-    conn.execute(text('TRUNCATE TABLE "FE_METRICS_SIGNAL"'))
-    conn.commit()
-metrics_signal.to_sql('FE_METRICS_SIGNAL', con=gcp_engine, if_exists='append', index=False, method='multi', chunksize=200)
+# Replace all rows of FE_METRICS_SIGNAL (dbcp), keep the table structure
+write_table(metrics_signal, 'FE_METRICS_SIGNAL', gcp_engine, keep_schema=True)
 
 print("FE_METRICS_SIGNAL DataFrame uploaded to dbcp database successfully!")
 

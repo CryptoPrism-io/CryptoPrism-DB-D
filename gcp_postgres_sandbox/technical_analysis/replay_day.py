@@ -4,7 +4,7 @@ The daily scripts only ever write the newest day, so a day lost to an outage sta
 cp_backtest. This runs the same script, unedited, with three changes:
 
 - it sees no OHLCV row after the as-of day, and NOW() / Timestamp.now() are the next day
-- the live database (DB_NAME) is read-only: its TRUNCATEs and inserts are skipped
+- the live database (DB_NAME) is read-only: its TRUNCATEs, inserts and write_table calls are skipped
 - only rows dated the as-of day are deleted from or written to cp_backtest (DB_NAME_BT)
 
 --dry-run writes nothing. It compares the result with the rows cp_backtest already holds, so a
@@ -32,6 +32,8 @@ from pathlib import Path
 import pandas as pd
 import sqlalchemy
 from sqlalchemy import event
+
+import db_write
 
 WRITES = re.compile(r"^\s*(TRUNCATE|DELETE|INSERT|UPDATE|DROP|CREATE|ALTER)\b", re.IGNORECASE)
 SIGNAL_TABLE = re.compile(r'(FROM|JOIN)\s+"(FE_\w+)"')
@@ -98,6 +100,21 @@ def difference(new: pd.DataFrame, stored: pd.DataFrame) -> str:
         f"new={len(new)} stored={len(stored)} matched={len(both)} "
         f"cells={cells} different={wrong} {top}"
     )
+
+
+def live_only_write_table(live: str):
+    """db_write.write_table for a replay: live writes are skipped like its to_sql.
+
+    write_table replaces every row of a table, so on cp_backtest it would erase
+    history. The daily scripts only use it for live tables; refuse anything else.
+    """
+
+    def write_table(df, table, engine, *args, **kwargs):
+        if engine.url.database == live:
+            return None
+        raise SystemExit(f"replay: write_table would replace all of {table} in {engine.url.database}")
+
+    return write_table
 
 
 def install(as_of: date, live: str, backtest: str, core: bool, dry_run: bool) -> dict[str, int]:
@@ -182,6 +199,7 @@ def install(as_of: date, live: str, backtest: str, core: bool, dry_run: bool) ->
             return moment.tz_convert(tz) if tz else moment.tz_localize(None)
 
     sqlalchemy.create_engine = create_engine
+    db_write.write_table = live_only_write_table(live)
     pd.read_sql_query = read_sql_query
     pd.DataFrame.to_sql = to_sql
     pd.Timestamp = Timestamp

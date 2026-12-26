@@ -1,6 +1,7 @@
 name: PYTEST
 
-# Offline tests only: synthetic data, no database, no secrets.
+# Synthetic data and no secrets. The db_write tests use a throwaway Postgres
+# service container; everything else needs no database.
 on:
   pull_request:
 
@@ -11,6 +12,18 @@ jobs:
   pytest:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust  # throwaway container, reachable only from this job
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -25,4 +38,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt -c constraints.txt
       - name: Run tests
+        env:
+          TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
         run: python -m pytest

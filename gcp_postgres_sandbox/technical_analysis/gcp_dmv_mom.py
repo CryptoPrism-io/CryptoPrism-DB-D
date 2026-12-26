@@ -2,6 +2,7 @@ import pandas as pd
 import numpy as np
 import logging
 from sqlalchemy import create_engine, text
+from db_write import write_table  # same folder: DELETE + COPY in one transaction
 import time
 import os
 from dotenv import load_dotenv
@@ -194,11 +195,8 @@ def generate_binary_signals_momentum(df):
 def push_to_db(df, table_name, engine, if_exists="replace"):
     try:
         if if_exists == "replace":
-            # Live DB: TRUNCATE + INSERT to preserve table structure
-            with engine.connect() as conn:
-                conn.execute(text(f'TRUNCATE TABLE "{table_name}"'))
-                conn.commit()
-            df.to_sql(table_name, con=engine, if_exists="append", index=False, method="multi", chunksize=200)
+            # Live DB: replace all rows, keep the table structure (one transaction)
+            write_table(df, table_name, engine, keep_schema=True)
         else:
             # Backtest DB: DELETE matching timestamps first to prevent duplicates
             if 'timestamp' in df.columns:
