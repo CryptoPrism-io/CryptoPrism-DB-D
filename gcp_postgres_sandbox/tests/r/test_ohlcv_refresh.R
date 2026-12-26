@@ -42,6 +42,16 @@ today <- as.Date("2026-12-06")
 check("daily run starts N days back", ohlcv_fetch_start(today, "", 3L) == as.Date("2026-12-03"))
 check("backfill date wins", ohlcv_fetch_start(today, "2026-10-01", 3L) == as.Date("2026-10-01"))
 
+check("no end date means up to now", is.null(ohlcv_backfill_end("2026-12-02", "")))
+check("end date is read", ohlcv_backfill_end("2026-12-02", "2026-12-02") == as.Date("2026-12-02"))
+check("end date needs a start date", inherits(try(ohlcv_backfill_end("", "2026-12-02"), silent = TRUE), "try-error"))
+check("end before start is refused",
+      inherits(try(ohlcv_backfill_end("2026-12-03", "2026-12-02"), silent = TRUE), "try-error"))
+span <- rbind(ohlcv("a", "2026-12-01"), ohlcv("a", "2026-12-02"), ohlcv("b", "2026-12-02", time = "00:00:00"),
+              ohlcv("a", "2026-12-03", time = "00:00:00"))
+one_day <- ohlcv_keep_window(span, as.Date("2026-12-02"), as.Date("2026-12-02"))
+check("window keeps only its own UTC days", identical(one_day$slug, c("a", "b")))
+
 raw <- rbind(
   ohlcv("a", "2026-12-04", close = 1, time = "12:00:00"),   # earlier same-day row
   ohlcv("a", "2026-12-04", close = 2),                      # latest same-day row wins

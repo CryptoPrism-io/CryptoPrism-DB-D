@@ -129,14 +129,16 @@ print("Fetching historical OHLCV data...")
 # string explicitly. Otherwise as.Date("") -> NA and crypto2's convert_date()
 # fails with "missing value where TRUE/FALSE needed".
 ohlcv_start_date <- ohlcv_fetch_start(Sys.Date(), Sys.getenv("OHLCV_START_DATE"), ohlcv_refresh_days())
-print(paste("Using OHLCV start_date =", ohlcv_start_date))
+ohlcv_end_date <- ohlcv_backfill_end(Sys.getenv("OHLCV_START_DATE"), Sys.getenv("OHLCV_END_DATE"))
+print(paste("Using OHLCV start_date =", ohlcv_start_date, "end_date =",
+            if (is.null(ohlcv_end_date)) "now" else format(ohlcv_end_date)))
 
 all_coins <- crypto_history(
   coin_list = crypto.listings.latest,
   convert = "USD",
   limit = 2000,
   start_date = ohlcv_start_date,
-  end_date = Sys.Date()+1,
+  end_date = if (is.null(ohlcv_end_date)) Sys.Date()+1 else ohlcv_end_date+1,
   sleep = 0
 )
 
@@ -144,6 +146,11 @@ all_coins <- crypto_history(
 all_coins <- all_coins[, c("id", "slug", "name", "symbol", "timestamp", "open","high", "low", "close", "volume", "market_cap")]
 
 print(paste("Fetched OHLCV data for", nrow(all_coins), "records"))
+if (!is.null(ohlcv_end_date)) {
+  all_coins <- ohlcv_keep_window(all_coins, ohlcv_start_date, ohlcv_end_date)
+  print(paste("Kept", nrow(all_coins), "records inside the backfill window"))
+  if (nrow(all_coins) == 0) stop("The source returned no rows for the backfill window")
+}
 
 # Get global crypto quotes (still from API as this is market-wide data)
 print("Fetching global crypto quotes...")
