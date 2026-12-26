@@ -28,6 +28,8 @@ def test_a_delete_for_another_day_is_refused():
     assert not replay_day.deletes_another_day(sql, (at(22),), DAY)
     assert replay_day.deletes_another_day(sql, (at(20),), DAY)
     assert replay_day.deletes_another_day(sql, (), DAY)
+    assert not replay_day.deletes_another_day(sql, (at(22), ["bitcoin"]), DAY)
+    assert replay_day.deletes_another_day(sql, (at(20), ["bitcoin"]), DAY)
 
 
 def test_now_is_the_morning_after():

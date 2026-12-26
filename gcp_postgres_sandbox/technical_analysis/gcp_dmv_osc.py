@@ -2,8 +2,8 @@
 import pandas as pd
 import numpy as np
 import logging
-from sqlalchemy import create_engine, text
-from db_write import write_table  # same folder: DELETE + COPY in one transaction
+from sqlalchemy import create_engine
+from db_write import replace_rows, write_table  # same folder: DELETE + COPY in one transaction
 import time
 import os
 from dotenv import load_dotenv
@@ -356,17 +356,8 @@ def push_to_db(df, table_name, engine, if_exists="replace"):
             # Live DB: replace all rows, keep the table structure (one transaction)
             write_table(df, table_name, engine, keep_schema=True)
         else:
-            # Backtest DB: DELETE matching timestamps first to prevent duplicates
-            if 'timestamp' in df.columns:
-                timestamps = df['timestamp'].dropna().unique().tolist()
-                with engine.connect() as conn:
-                    for ts in timestamps:
-                        conn.execute(
-                            text(f'DELETE FROM "{table_name}" WHERE "timestamp" = :ts'),
-                            {"ts": ts}
-                        )
-                    conn.commit()
-            df.to_sql(table_name, con=engine, if_exists="append", index=False, method="multi", chunksize=200)
+            # Backtest DB: keeps every other row of its history
+            replace_rows(df, table_name, engine)
         logging.info(f"{table_name} uploaded successfully!")
     except Exception as e:
         logging.error(f"Error pushing data to {table_name}: {e}")

@@ -3,8 +3,8 @@ import pandas as pd
 import numpy as np
 import time
 import logging
-from sqlalchemy import create_engine, text
-from db_write import write_table  # same folder: DELETE + COPY in one transaction
+from sqlalchemy import create_engine
+from db_write import replace_rows, write_table  # same folder: DELETE + COPY in one transaction
 import os
 from dotenv import load_dotenv
 
@@ -275,20 +275,10 @@ def push_to_db(df, table_name):
 def create_db_engine_backtest():
     return create_engine(f'postgresql+pg8000://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME_BT}')
 
-# Push Data to Backtest Database (DELETE + INSERT to prevent duplicates)
+# Push Data to Backtest Database (keeps every other row of its history)
 def push_to_db_backtest(df, table_name):
     engine = create_db_engine_backtest()
-    if 'timestamp' in df.columns:
-        timestamps = df['timestamp'].dropna().unique().tolist()
-        with engine.connect() as conn:
-            for ts in timestamps:
-                conn.execute(
-                    text(f'DELETE FROM "{table_name}" WHERE "timestamp" = :ts'),
-                    {"ts": ts}
-                )
-            conn.commit()
-    df.to_sql(table_name, con=engine, if_exists="append", index=False,
-              method="multi", chunksize=200)
+    replace_rows(df, table_name, engine)
     engine.dispose()
     logging.info(f"{table_name} uploaded to backtest successfully!")
 

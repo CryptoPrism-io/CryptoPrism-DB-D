@@ -27,8 +27,8 @@ import time
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
-from db_write import write_table  # same folder: DELETE + COPY in one transaction
+from sqlalchemy import create_engine
+from db_write import replace_rows, write_table  # same folder: DELETE + COPY in one transaction
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -328,16 +328,7 @@ def push_to_db(df, table_name, engine):
 
 
 def push_to_db_backtest(df, table_name, engine):
-    if "timestamp" in df.columns:
-        timestamps = df["timestamp"].dropna().unique().tolist()
-        with engine.connect() as conn:
-            for ts in timestamps:
-                conn.execute(
-                    text(f'DELETE FROM "{table_name}" WHERE "timestamp" = :ts'),
-                    {"ts": ts},
-                )
-            conn.commit()
-    df.to_sql(table_name, con=engine, if_exists="append", index=False, method="multi", chunksize=200)
+    replace_rows(df, table_name, engine)
     logger.info(f"{table_name} (cp_backtest) appended.")
 
 

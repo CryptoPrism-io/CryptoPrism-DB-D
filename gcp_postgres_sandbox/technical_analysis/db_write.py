@@ -273,3 +273,19 @@ def write_table(
     elapsed = time.monotonic() - started
     logger.info("write_table %s.%s: %d rows in %.2fs (%s)", database, table, len(df), elapsed, mode)
     return len(df)
+
+
+def replace_rows(df: pd.DataFrame, table: str, engine: Engine) -> None:
+    """Put ``df`` into a history table, replacing only the rows it holds, in one transaction.
+
+    Rows are matched on (slug, timestamp). A coin whose newest row is old must not cost the other
+    coins that whole day: until 2026-12 this deleted by timestamp alone, which left 15 Oct 2026
+    with one coin in cp_backtest.
+    """
+    with engine.begin() as conn:
+        for ts, rows in df.groupby("timestamp"):
+            conn.execute(
+                text(f'DELETE FROM {_quote_ident(table)} WHERE "timestamp" = :ts AND slug = ANY(:slugs)'),
+                {"ts": ts.to_pydatetime(), "slugs": rows["slug"].tolist()},
+            )
+        df.to_sql(table, con=conn, if_exists="append", index=False, method="multi", chunksize=200)
