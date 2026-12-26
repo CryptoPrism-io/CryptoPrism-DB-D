@@ -81,8 +81,11 @@ def rewrite_query(query: str, as_of: date, columns: dict[str, list[str]] | None 
 
 
 def fill_listing_dates(coins: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
-    """Give coins that are no longer listed the date_added that FE_METRICS stored for them."""
-    dates = known.drop_duplicates("slug").set_index("slug")["date_added"].astype(str)
+    """Give coins that are no longer listed the date_added that FE_METRICS stored for them.
+
+    As a plain day, like the listings: pandas reads a column in the format of its first row.
+    """
+    dates = known.drop_duplicates("slug").set_index("slug")["date_added"].astype(str).str[:10]
     return coins.assign(date_added=coins["date_added"].fillna(coins["slug"].map(dates)))
 
 

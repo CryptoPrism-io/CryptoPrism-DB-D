@@ -73,6 +73,6 @@ def test_the_coins_are_the_ones_priced_that_day():
 
 def test_a_coin_that_left_the_list_keeps_its_listing_date():
     coins = pd.DataFrame({"slug": ["a", "b", "c"], "date_added": ["2020-01-01", None, None]})
-    known = pd.DataFrame({"slug": ["a", "b"], "date_added": pd.to_datetime(["2019-01-01", "2021-05-05"])})
+    known = pd.DataFrame({"slug": ["a", "b"], "date_added": pd.to_datetime(["2019-01-01 00:00", "2021-05-05 12:00"])})
     filled = replay_day.fill_listing_dates(coins, known)["date_added"]
-    assert filled[0] == "2020-01-01" and filled[1].startswith("2021-05-05") and pd.isna(filled[2])
+    assert filled[0] == "2020-01-01" and filled[1] == "2021-05-05" and pd.isna(filled[2])
